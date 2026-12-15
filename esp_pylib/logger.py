@@ -17,6 +17,7 @@ a custom logger class by subclassing EspLogBase and calling set_logger().
 from __future__ import annotations
 
 import contextvars
+import io
 import sys
 import time
 from abc import ABC
@@ -61,6 +62,21 @@ UNICODE_HALF_PROGRESS_CHAR = '╸'
 # (e.g. Windows cp1252). Matches the pre-esp-pylib esptool progress bar style.
 ASCII_PROGRESS_CHAR = '='
 ASCII_HALF_PROGRESS_CHAR = '>'
+
+
+def _escape_unencodable_output() -> None:
+    """Write characters the process streams cannot encode as backslash escapes.
+
+    Only the process's own text streams (the original and the current
+    ``sys.stdout`` / ``sys.stderr``, e.g. after ``redirect_stdout``) that still
+    use the default ``strict`` error handler are changed. Explicit handlers from
+    ``PYTHONIOENCODING`` (other than ``:strict``), UTF-8 mode, and files passed
+    by the caller are left alone. Python 3.15 makes UTF-8 mode the default, so
+    this becomes a no-op there.
+    """
+    for stream in (sys.__stdout__, sys.__stderr__, sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper) and stream.errors == 'strict':
+            stream.reconfigure(errors='backslashreplace')
 
 
 def _progress_bar_use_ascii(console: Console) -> bool:
@@ -500,6 +516,9 @@ class EspLog(EspLogBase):
             self._options = dict(self._options_default)
             if no_color is not None:
                 self._options['no_color'] = no_color
+            # Before Rich binds the streams: avoid UnicodeEncodeError on
+            # legacy Windows consoles (e.g. Hangul path on cp1252).
+            _escape_unencodable_output()
             self._stderr = self._make_console(file=sys.stderr)
             self._stdout = self._make_console(file=sys.stdout)
             self._stage_active = False
@@ -730,6 +749,7 @@ class EspLog(EspLogBase):
         if cached.file is stream:
             return cached
         # Rebuild via the factory so redirected output gets the same options.
+        _escape_unencodable_output()
         return self._make_console(file=stream)
 
     def print(self, *args, **kwargs) -> None:
