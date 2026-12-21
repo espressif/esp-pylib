@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import io
 import os
 import re
@@ -1285,6 +1286,68 @@ class TestStage:
 
 class TestConsoleOptions:
     """Basic coverage for set_console_options."""
+
+    @pytest.mark.parametrize(
+        'encoding,message,expected',
+        [
+            # Windows-1252 console: keep é and €, escape Hangul.
+            (
+                'cp1252',
+                'Path: C:/Users/José/€-folder/홍길동',
+                b'Path: C:/Users/Jos\xe9/\x80-folder/\\ud64d\\uae38\\ub3d9',
+            ),
+            # Cyrillic Windows console: keep Cyrillic, escape Latin-1 é and Hangul.
+            ('cp1251', 'Path: Иван/José/홍', b'Path: \xc8\xe2\xe0\xed/Jos\\xe9/\\ud64d'),
+        ],
+    )
+    def test_unencodable_stdout_text_is_escaped(self, encoding, message, expected):
+        """Legacy code pages escape unsupported characters instead of raising."""
+        EspLog._reset()
+        stdout_buffer = io.BytesIO()
+        stdout = io.TextIOWrapper(stdout_buffer, encoding=encoding, write_through=True)
+        # Patch both aliases: EspLog reconfigures __stdout__, Console follows stdout.
+        with patch('sys.__stdout__', stdout), patch('sys.stdout', stdout):
+            logger = EspLog()
+            logger.set_console_options(force_terminal=True)
+            logger.print(message)
+
+        assert expected in stdout_buffer.getvalue()
+
+    def test_unencodable_stderr_text_is_escaped(self):
+        EspLog._reset()
+        stderr_buffer = io.BytesIO()
+        stderr = io.TextIOWrapper(stderr_buffer, encoding='cp1252', write_through=True)
+        with patch('sys.__stderr__', stderr), patch('sys.stderr', stderr):
+            logger = EspLog()
+            logger.set_console_options(force_terminal=True)
+            logger.err('Failed: 홍길동')
+
+        assert b'Failed: \\ud64d\\uae38\\ub3d9' in stderr_buffer.getvalue()
+
+    def test_redirected_stdout_text_is_escaped(self):
+        """A strict stream installed after the logger was created (redirect_stdout) is covered too."""
+        EspLog._reset()
+        logger = EspLog()
+        buffer = io.BytesIO()
+        redirected = io.TextIOWrapper(buffer, encoding='cp1252', write_through=True)
+        with contextlib.redirect_stdout(redirected):
+            logger.print('Path: 홍')
+
+        assert b'Path: \\ud64d' in buffer.getvalue()
+
+    def test_non_strict_error_handler_is_left_alone(self):
+        """A non-strict stream error handler is respected."""
+        EspLog._reset()
+        stdout_buffer = io.BytesIO()
+        stdout = io.TextIOWrapper(stdout_buffer, encoding='cp1252', errors='replace', write_through=True)
+        with patch('sys.__stdout__', stdout), patch('sys.stdout', stdout):
+            logger = EspLog()
+            logger.set_console_options(force_terminal=True)
+            logger.print('Path: 홍')
+
+        # replace → '?' in cp1252, not a backslash escape.
+        assert b'Path: ?' in stdout_buffer.getvalue()
+        assert b'\\ud64d' not in stdout_buffer.getvalue()
 
     def test_options_apply_to_console(self):
         EspLog._reset()
